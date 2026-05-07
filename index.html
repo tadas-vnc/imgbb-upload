@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ImgBB Uploader</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        dark: {
+                            100: '#0a0a0a',
+                            200: '#141414',
+                            300: '#1e1e1e',
+                            400: '#2d2d2d',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <script type="module">
+        import { h, render, createContext } from 'https://esm.sh/preact@10.19.3';
+        import { useState, useEffect, useCallback } from 'https://esm.sh/preact@10.19.3/hooks';
+        import htm from 'https://esm.sh/htm@3.1.1';
+        
+        const html = htm.bind(h);
+
+        const STORAGE_KEYS = {
+            AUTH_TOKEN: 'imgbb_auth_token',
+            UPLOAD_HISTORY: 'imgbb_upload_history'
+        };
+
+        const EXPIRATION_OPTIONS = [
+            { value: '', label: "Don't autodelete" },
+            { value: 'PT5M', label: 'After 5 minutes' },
+            { value: 'PT15M', label: 'After 15 minutes' },
+            { value: 'PT30M', label: 'After 30 minutes' },
+            { value: 'PT1H', label: 'After 1 hour' },
+            { value: 'PT3H', label: 'After 3 hours' },
+            { value: 'PT6H', label: 'After 6 hours' },
+            { value: 'PT12H', label: 'After 12 hours' },
+            { value: 'P1D', label: 'After 1 day' },
+            { value: 'P2D', label: 'After 2 days' },
+            { value: 'P3D', label: 'After 3 days' },
+            { value: 'P4D', label: 'After 4 days' },
+            { value: 'P5D', label: 'After 5 days' },
+            { value: 'P6D', label: 'After 6 days' },
+            { value: 'P1W', label: 'After 1 week' },
+            { value: 'P2W', label: 'After 2 weeks' },
+            { value: 'P3W', label: 'After 3 weeks' },
+            { value: 'P1M', label: 'After 1 month' },
+            { value: 'P2M', label: 'After 2 months' },
+            { value: 'P3M', label: 'After 3 months' },
+            { value: 'P4M', label: 'After 4 months' },
+            { value: 'P5M', label: 'After 5 months' },
+            { value: 'P6M', label: 'After 6 months' }
+        ];
+
+        function App() {
+            const [authToken, setAuthToken] = useState(() => {
+                return localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN) || '';
+            });
+            const [selectedFile, setSelectedFile] = useState(null);
+            const [preview, setPreview] = useState(null);
+            const [expiration, setExpiration] = useState('');
+            const [uploading, setUploading] = useState(false);
+            const [uploadResult, setUploadResult] = useState(null);
+            const [error, setError] = useState(null);
+            const [uploadHistory, setUploadHistory] = useState(() => {
+                const saved = localStorage.getItem(STORAGE_KEYS.UPLOAD_HISTORY);
+                return saved ? JSON.parse(saved) : [];
+            });
+            const [dragOver, setDragOver] = useState(false);
+            const [copiedId, setCopiedId] = useState(null);
+            const [deleteErrors, setDeleteErrors] = useState({});
+
+            useEffect(() => {
+                localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, authToken);
+            }, [authToken]);
+
+            useEffect(() => {
+                localStorage.setItem(STORAGE_KEYS.UPLOAD_HISTORY, JSON.stringify(uploadHistory));
+            }, [uploadHistory]);
+
+            const handleFileSelect = useCallback((file) => {
+                if (file && file.type.startsWith('image/')) {
+                    setSelectedFile(file);
+                    setUploadResult(null);
+                    setError(null);
+                    const reader = new FileReader();
+                    reader.onload = (e) => setPreview(e.target.result);
+                    reader.readAsDataURL(file);
+                }
+            }, []);
+
+            useEffect(() => {
+                const handlePaste = (e) => {
+                    const items = e.clipboardData?.items;
+                    if (!items) return;
+                    
+                    for (const item of items) {
+                        if (item.type.startsWith('image/')) {
+                            const file = item.getAsFile();
+                            if (file) {
+                                handleFileSelect(file);
+                            }
+                            break;
+                        }
+                    }
+                };
+                
+                document.addEventListener('paste', handlePaste);
+                return () => document.removeEventListener('paste', handlePaste);
+            }, [handleFileSelect]);
+
+            const handleDrop = useCallback((e) => {
+                e.preventDefault();
+                setDragOver(false);
+                const file = e.dataTransfer.files[0];
+                handleFileSelect(file);
+            }, [handleFileSelect]);
+
+            const handleDragOver = useCallback((e) => {
+                e.preventDefault();
+                setDragOver(true);
+            }, []);
+
+            const handleDragLeave = useCallback((e) => {
+                e.preventDefault();
+                setDragOver(false);
+            }, []);
+
+            const uploadImage = async () => {
+                if (!selectedFile || !authToken) {
+                    setError(!authToken ? 'Please enter an auth token' : 'Please select a file');
+                    return;
+                }
+
+                setUploading(true);
+                setError(null);
+                setUploadResult(null);
+
+                const formData = new FormData();
+                formData.append('source', selectedFile);
+                formData.append('type', 'file');
+                formData.append('action', 'upload');
+                formData.append('timestamp', Date.now().toString());
+                formData.append('auth_token', authToken);
+                if (expiration) {
+                    formData.append('expiration', expiration);
+                }
+
+                try {
+                    const response = await fetch('https://imgbb.com/json', {
+                        method: 'POST',
+                        body: formData
+                    });
+
+                    const data = await response.json();
+
+                    if (data.status_code === 200) {
+                        setUploadResult(data);
+                        const historyItem = {
+                            ...data.image,
+                            timestamp: Date.now(),
+                            expiration: data.image.expiration
+                        };
+                        setUploadHistory(prev => [historyItem, ...prev]);
+                        setSelectedFile(null);
+                        setPreview(null);
+                    } else {
+                        setError(data.error?.message || 'Upload failed');
+                    }
+                } catch (err) {
+                    setError('Network error: ' + err.message);
+                } finally {
+                    setUploading(false);
+                }
+            };
+
+            const copyToClipboard = async (text, id) => {
+                try {
+                    await navigator.clipboard.writeText(text);
+                    setCopiedId(id);
+                    setTimeout(() => setCopiedId(null), 2000);
+                } catch (err) {
+                    console.error('Failed to copy:', err);
+                }
+            };
+
+            const deleteFromHistory = (idEncoded) => {
+                setUploadHistory(prev => prev.filter(item => item.id_encoded !== idEncoded));
+                setDeleteErrors(prev => {
+                    const newErrors = { ...prev };
+                    delete newErrors[idEncoded];
+                    return newErrors;
+                });
+            };
+
+            const deleteFromImgBB = async (item) => {
+                if (!authToken) {
+                    setDeleteErrors(prev => ({
+                        ...prev,
+                        [item.id_encoded]: 'Please enter an auth token to delete images'
+                    }));
+                    return;
+                }
+                
+                const deleteUrl = item.delete_url;
+                const match = deleteUrl.match(/ibb\.co\/([^\/]+)\/([^\/]+)/);
+                if (!match) {
+                    setDeleteErrors(prev => ({
+                        ...prev,
+                        [item.id_encoded]: 'Invalid delete URL'
+                    }));
+                    return;
+                }
+                
+                const idEncoded = match[1];
+                const hash = match[2];
+                const pathname = `/${idEncoded}/${hash}`;
+                
+                const params = new URLSearchParams();
+                params.append('auth_token', authToken);
+                params.append('pathname', pathname);
+                params.append('action', 'delete');
+                params.append('delete', 'image');
+                params.append('from', 'resource');
+                params.append('owner', '');
+                params.append('deleting[id]', idEncoded);
+                params.append('deleting[type]', 'image');
+                params.append('deleting[url]', item.url_viewer);
+                params.append('deleting[privacy]', '');
+                params.append('deleting[parent_url]', '');
+                params.append('deleting[hash]', hash);
+                
+                try {
+                    const response = await fetch('https://ibb.co/json', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+                            'X-Requested-With': 'XMLHttpRequest'
+                        },
+                        body: params.toString()
+                    });
+                    
+                    const data = await response.json();
+                    
+                    if (data.status_code === 200) {
+                        deleteFromHistory(item.id_encoded);
+                        setDeleteErrors(prev => {
+                            const newErrors = { ...prev };
+                            delete newErrors[item.id_encoded];
+                            return newErrors;
+                        });
+                    } else {
+                        setDeleteErrors(prev => ({
+                            ...prev,
+                            [item.id_encoded]: data.error?.message || 'Delete failed'
+                        }));
+                    }
+                } catch (err) {
+                    setDeleteErrors(prev => ({
+                        ...prev,
+                        [item.id_encoded]: err.message
+                    }));
+                }
+            };
+
+            const clearHistory = () => {
+                setUploadHistory([]);
+                setDeleteErrors({});
+            };
+
+            return html`
+                <div class="min-h-screen bg-black text-gray-100 p-4 md:p-8">
+                    <div class="max-w-4xl mx-auto">
+                        <header class="text-center mb-8">
+                            <h1 class="text-3xl md:text-4xl font-bold text-white mb-2">ImgBB Uploader</h1>
+                            <p class="text-gray-400">Upload images to ImgBB with ease</p>
+                        </header>
+
+                        <div class="bg-dark-200 rounded-xl p-6 mb-6 shadow-lg">
+                            <h2 class="text-lg font-semibold mb-4 text-gray-200">Settings</h2>
+                            <div class="flex flex-col gap-2">
+                                <label class="text-sm text-gray-400">Auth Token</label>
+                                <input
+                                    type="password"
+                                    value=${authToken}
+                                    onInput=${(e) => setAuthToken(e.target.value)}
+                                    placeholder="Enter your ImgBB auth token"
+                                    class="w-full px-4 py-3 bg-dark-300 border border-dark-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-white placeholder-gray-500"
+                                />
+                            </div>
+                        </div>
+
+                        <div class="bg-dark-200 rounded-xl p-6 mb-6 shadow-lg">
+                            <div
+                                class=${`border-2 border-dashed rounded-xl p-8 text-center transition-colors ${
+                                    dragOver ? 'border-blue-500 bg-blue-500/10' : 'border-dark-400 hover:border-gray-500'
+                                }`}
+                                onDrop=${handleDrop}
+                                onDragOver=${handleDragOver}
+                                onDragLeave=${handleDragLeave}
+                            >
+                                ${preview ? html`
+                                    <div class="mb-4">
+                                        <img src=${preview} alt="Preview" class="max-h-64 mx-auto rounded-lg shadow-md" />
+                                        <p class="mt-2 text-sm text-gray-400">${selectedFile?.name}</p>
+                                    </div>
+                                ` : html`
+                                    <div class="py-8">
+                                        <svg class="w-16 h-16 mx-auto text-gray-500 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                                        </svg>
+                                        <p class="text-gray-400 mb-2">Drag and drop an image here</p>
+                                        <p class="text-gray-500 text-sm">or paste from clipboard (Ctrl+V)</p>
+                                    </div>
+                                `}
+                                <label class="cursor-pointer inline-block px-6 py-3 bg-blue-600 hover:bg-blue-700 rounded-lg font-medium transition-colors">
+                                    ${preview ? 'Change Image' : 'Select Image'}
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        onChange=${(e) => handleFileSelect(e.target.files[0])}
+                                        class="hidden"
+                                    />
+                                </label>
+                            </div>
+
+                            <div class="mt-4 flex flex-col md:flex-row gap-4 items-end">
+                                <div class="flex-1 w-full">
+                                    <label class="text-sm text-gray-400 mb-2 block">Expiration</label>
+                                    <select
+                                        value=${expiration}
+                                        onChange=${(e) => setExpiration(e.target.value)}
+                                        class="w-full px-4 py-3 bg-dark-300 border border-dark-400 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-white"
+                                    >
+                                        ${EXPIRATION_OPTIONS.map(opt => html`
+                                            <option value=${opt.value}>${opt.label}</option>
+                                        `)}
+                                    </select>
+                                </div>
+                                <button
+                                    onClick=${uploadImage}
+                                    disabled=${uploading || !selectedFile}
+                                    class=${`px-8 py-3 rounded-lg font-medium transition-all ${
+                                        uploading || !selectedFile
+                                            ? 'bg-gray-600 cursor-not-allowed'
+                                            : 'bg-green-600 hover:bg-green-700'
+                                    }`}
+                                >
+                                    ${uploading ? html`
+                                        <span class="flex items-center gap-2">
+                                            <svg class="animate-spin w-5 h-5" fill="none" viewBox="0 0 24 24">
+                                                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                            </svg>
+                                            Uploading...
+                                        </span>
+                                    ` : 'Upload'}
+                                </button>
+                            </div>
+
+                            ${error && html`
+                                <div class="mt-4 p-4 bg-red-500/20 border border-red-500 rounded-lg text-red-400">
+                                    ${error}
+                                </div>
+                            `}
+
+                            ${uploadResult && html`
+                                <div class="mt-4 p-4 bg-green-500/20 border border-green-500 rounded-lg">
+                                    <p class="text-green-400 font-medium mb-3">Upload successful!</p>
+                                    <div class="flex flex-col gap-2">
+                                        <div class="flex items-center gap-2">
+                                            <input
+                                                type="text"
+                                                value=${uploadResult.image.url}
+                                                readOnly
+                                                class="flex-1 px-3 py-2 bg-dark-300 rounded text-sm text-gray-300"
+                                            />
+                                            <button
+                                                onClick=${() => copyToClipboard(uploadResult.image.url, 'url')}
+                                                class="px-3 py-2 bg-blue-600 hover:bg-blue-700 rounded text-sm transition-colors"
+                                            >
+                                                ${copiedId === 'url' ? 'Copied!' : 'Copy'}
+                                            </button>
+                                        </div>
+                                        <div class="flex items-center gap-2">
+                                            <input
+                                                type="text"
+                                                value=${uploadResult.image.url_viewer}
+                                                readOnly
+                                                class="flex-1 px-3 py-2 bg-dark-300 rounded text-sm text-gray-300"
+                                            />
+                                            <button
+                                                onClick=${() => copyToClipboard(uploadResult.image.url_viewer, 'viewer')}
+                                                class="px-3 py-2 bg-blue-600 hover:bg-blue-700 rounded text-sm transition-colors"
+                                            >
+                                                ${copiedId === 'viewer' ? 'Copied!' : 'Copy'}
+                                            </button>
+                                        </div>
+                                        <a
+                                            href=${uploadResult.image.url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            class="text-blue-400 hover:text-blue-300 text-sm"
+                                        >
+                                            Open image in new tab →
+                                        </a>
+                                    </div>
+                                </div>
+                            `}
+                        </div>
+
+                        <div class="bg-dark-200 rounded-xl p-6 shadow-lg">
+                            <div class="flex justify-between items-center mb-4">
+                                <h2 class="text-lg font-semibold text-gray-200">Upload History</h2>
+                                ${uploadHistory.length > 0 && html`
+                                    <button
+                                        onClick=${clearHistory}
+                                        class="px-3 py-1 text-sm text-red-400 hover:text-red-300 transition-colors"
+                                    >
+                                        Clear All
+                                    </button>
+                                `}
+                            </div>
+
+                            ${uploadHistory.length === 0 ? html`
+                                <p class="text-gray-500 text-center py-8">No uploads yet</p>
+                            ` : html`
+                                <div class="grid gap-4">
+                                    ${uploadHistory.map(item => html`
+                                        <div key=${item.id_encoded} class="bg-dark-300 rounded-lg p-4 flex flex-col md:flex-row gap-4">
+                                            <img
+                                                src=${item.thumb?.url || item.url}
+                                                alt=${item.name}
+                                                class="w-20 h-20 object-cover rounded-lg flex-shrink-0"
+                                            />
+                                            <div class="flex-1 min-w-0">
+                                                <p class="font-medium text-white truncate">${item.filename}</p>
+                                                <p class="text-sm text-gray-400">${item.size_formatted} • ${item.width}x${item.height}</p>
+                                                ${item.expiration > 0 && html`
+                                                    <p class="text-sm text-yellow-400">Expires in ${Math.round(item.expiration / 60)} minutes</p>
+                                                `}
+                                                ${deleteErrors[item.id_encoded] && html`
+                                                    <p class="text-sm text-red-400 mt-1">${deleteErrors[item.id_encoded]}</p>
+                                                `}
+                                                <div class="flex flex-wrap gap-2 mt-2">
+                                                    <button
+                                                        onClick=${() => copyToClipboard(item.url, item.id_encoded + '-url')}
+                                                        class="px-2 py-1 text-xs bg-dark-400 hover:bg-dark-100 rounded transition-colors"
+                                                    >
+                                                        ${copiedId === item.id_encoded + '-url' ? 'Copied!' : 'Copy URL'}
+                                                    </button>
+                                                    <button
+                                                        onClick=${() => copyToClipboard(item.url_viewer, item.id_encoded + '-viewer')}
+                                                        class="px-2 py-1 text-xs bg-dark-400 hover:bg-dark-100 rounded transition-colors"
+                                                    >
+                                                        ${copiedId === item.id_encoded + '-viewer' ? 'Copied!' : 'Copy Viewer'}
+                                                    </button>
+                                                    <a
+                                                        href=${item.url}
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        class="px-2 py-1 text-xs bg-blue-600 hover:bg-blue-700 rounded transition-colors"
+                                                    >
+                                                        Open
+                                                    </a>
+                                                    <button
+                                                        onClick=${() => deleteFromImgBB(item)}
+                                                        class="px-2 py-1 text-xs bg-red-600 hover:bg-red-700 rounded transition-colors"
+                                                    >
+                                                        Delete
+                                                    </button>
+                                                    <button
+                                                        onClick=${() => deleteFromHistory(item.id_encoded)}
+                                                        class="px-2 py-1 text-xs bg-dark-400 hover:bg-dark-100 rounded transition-colors"
+                                                    >
+                                                        Remove Locally
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    `)}
+                                </div>
+                            `}
+                        </div>
+
+                        <footer class="text-center mt-8 text-gray-500 text-sm">
+                            <p>Images are uploaded to ImgBB.com</p>
+                        </footer>
+                    </div>
+                </div>
+            `;
+        }
+
+        render(html`<${App} />`, document.getElementById('app'));
+    </script>
+</head>
+<body class="bg-black">
+    <div id="app"></div>
+</body>
+</html>
